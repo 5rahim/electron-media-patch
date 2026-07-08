@@ -1,0 +1,930 @@
+diff --git a/media/base/audio_codecs.cc b/media/base/audio_codecs.cc
+index 76605830cc0d3..53a0487d46231 100644
+--- a/media/base/audio_codecs.cc
++++ b/media/base/audio_codecs.cc
+@@ -60,6 +60,10 @@ std::string GetCodecName(AudioCodec codec) {
+       return "dtse";
+     case AudioCodec::kAC4:
+       return "ac4";
++    case AudioCodec::kTrueHD:
++      return "truehd";
++    case AudioCodec::kMLP:
++      return "mlp";
+   }
+ }
+ 
+@@ -96,6 +100,10 @@ AudioCodec StringToAudioCodec(const std::string& codec_id) {
+   if (codec_id == "dtsx" || codec_id == "mp4a.B2" || codec_id == "mp4a.b2") {
+     return AudioCodec::kDTSXP2;
+   }
++  if (codec_id == "truehd" || codec_id == "mlpa")
++    return AudioCodec::kTrueHD;
++  if (codec_id == "mlp")
++    return AudioCodec::kMLP;
+   if (codec_id == "mp3" || codec_id == "mp4a.69" || codec_id == "mp4a.6B")
+     return AudioCodec::kMP3;
+   if (codec_id == "alac")
+diff --git a/media/base/audio_codecs.h b/media/base/audio_codecs.h
+index fea308401c64e..3e063c518cfba 100644
+--- a/media/base/audio_codecs.h
++++ b/media/base/audio_codecs.h
+@@ -43,13 +43,15 @@ enum class AudioCodec {
+   kDTSE = 20,
+   kAC4 = 21,
+   kIAMF = 22,
++  kTrueHD = 23,
++  kMLP = 24,
+   // DO NOT ADD RANDOM AUDIO CODECS!
+   //
+   // The only acceptable time to add a new codec is if there is production code
+   // that uses said codec in the same CL.
+ 
+   // Must always be equal to the largest entry ever logged.
+-  kMaxValue = kIAMF,
++  kMaxValue = kMLP,
+ };
+ 
+ enum class AudioCodecProfile {
+diff --git a/media/base/demuxer_memory_limit_cast.cc b/media/base/demuxer_memory_limit_cast.cc
+index 596cf47d9a4cc..6df7f777ca324 100644
+--- a/media/base/demuxer_memory_limit_cast.cc
++++ b/media/base/demuxer_memory_limit_cast.cc
+@@ -22,6 +22,8 @@ base::ByteCount GetDemuxerStreamAudioMemoryLimit(
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
++    case AudioCodec::kTrueHD:
++    case AudioCodec::kMLP:
+     case AudioCodec::kMpegHAudio:
+       return internal::kDemuxerStreamAudioMemoryLimitMedium;
+     case AudioCodec::kAAC:
+diff --git a/media/base/mime_util_internal.cc b/media/base/mime_util_internal.cc
+index 14b0010db2f35..8aa4782ff2ed4 100644
+--- a/media/base/mime_util_internal.cc
++++ b/media/base/mime_util_internal.cc
+@@ -101,6 +101,9 @@ const StringToCodecMap& GetStringToCodecMap() {
+       {"dtsx", MimeUtil::DTSXP2},
+       {"mp4a.b2", MimeUtil::DTSXP2},
+       {"mp4a.B2", MimeUtil::DTSXP2},
++      {"truehd", MimeUtil::TRUEHD},
++      {"mlpa", MimeUtil::TRUEHD},
++      {"mlp", MimeUtil::MLP},
+       {"ac-4", MimeUtil::AC4},
+       {"mp4a.ae", MimeUtil::AC4},
+       {"mp4a.AE", MimeUtil::AC4},
+@@ -189,6 +192,10 @@ AudioCodec MimeUtilToAudioCodec(MimeUtil::Codec codec) {
+       return AudioCodec::kAC4;
+     case MimeUtil::IAMF:
+       return AudioCodec::kIAMF;
++    case MimeUtil::TRUEHD:
++      return AudioCodec::kTrueHD;
++    case MimeUtil::MLP:
++      return AudioCodec::kMLP;
+     default:
+       break;
+   }
+@@ -334,6 +341,11 @@ void MimeUtil::AddSupportedMediaFormats() {
+   CodecSet avc_and_aac(aac);
+   avc_and_aac.emplace(H264);
+ 
++  mp4_audio_codecs.emplace(TRUEHD);
++  mp4_audio_codecs.emplace(MLP);
++  mkv_audio_codecs.emplace(TRUEHD);
++  mkv_audio_codecs.emplace(MLP);
++
+ #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+   mp4_audio_codecs.emplace(AC3);
+   mp4_audio_codecs.emplace(EAC3);
+@@ -661,6 +673,14 @@ bool MimeUtil::IsCodecSupportedOnAndroid(Codec codec,
+       return false;
+ #endif
+ 
++    case TRUEHD:
++    case MLP:
++#if BUILDFLAG(USE_PROPRIETARY_CODECS)
++      return true;
++#else
++      return false;
++#endif
++
+     case AC4:
+     case IAMF:
+       return false;
+diff --git a/media/base/mime_util_internal.h b/media/base/mime_util_internal.h
+index cb26a95da5b36..0dc611fd53bd7 100644
+--- a/media/base/mime_util_internal.h
++++ b/media/base/mime_util_internal.h
+@@ -55,7 +55,9 @@ class MEDIA_EXPORT MimeUtil {
+     DTSE,
+     AC4,
+     IAMF,
+-    LAST_CODEC = IAMF
++    TRUEHD,
++    MLP,
++    LAST_CODEC = MLP
+   };
+ 
+   // Platform configuration structure.  Controls which codecs are supported at
+diff --git a/media/base/mime_util_unittest.cc b/media/base/mime_util_unittest.cc
+index f80ef74dbe95a..6337038d744c3 100644
+--- a/media/base/mime_util_unittest.cc
++++ b/media/base/mime_util_unittest.cc
+@@ -526,6 +526,11 @@ TEST(IsCodecSupportedOnAndroidTest, EncryptedCodecBehavior) {
+             EXPECT_EQ(HasEac3Support(), result);
+             break;
+ 
++          case MimeUtil::TRUEHD:
++          case MimeUtil::MLP:
++            EXPECT_EQ(BUILDFLAG(USE_PROPRIETARY_CODECS), result);
++            break;
++
+           case MimeUtil::AV1:
+             EXPECT_EQ(BUILDFLAG(ENABLE_AV1_DECODER), result);
+             break;
+@@ -597,6 +602,11 @@ TEST(IsCodecSupportedOnAndroidTest, ClearCodecBehavior) {
+             EXPECT_EQ(HasEac3Support(), result);
+             break;
+ 
++          case MimeUtil::TRUEHD:
++          case MimeUtil::MLP:
++            EXPECT_EQ(BUILDFLAG(USE_PROPRIETARY_CODECS), result);
++            break;
++
+           case MimeUtil::AV1:
+             EXPECT_EQ(BUILDFLAG(ENABLE_AV1_DECODER), result);
+             break;
+diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+index 117bb7eb6d499..6202bb73f5bdb 100644
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -209,6 +209,8 @@ bool IsAudioCodecProprietary(AudioCodec codec) {
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
++    case AudioCodec::kTrueHD:
++    case AudioCodec::kMLP:
+     case AudioCodec::kAC4:
+       return true;
+ 
+@@ -228,11 +230,23 @@ bool IsAudioCodecProprietary(AudioCodec codec) {
+ }
+ #endif  // !BUILDFLAG(USE_PROPRIETARY_CODECS)
+ 
++bool IsKnownHevcProfile(VideoCodecProfile profile) {
++  return (profile >= HEVCPROFILE_MIN && profile <= HEVCPROFILE_MAX) ||
++         (profile >= HEVCPROFILE_EXT_MIN && profile <= HEVCPROFILE_EXT_MAX);
++}
++
+ bool IsDecoderHevcProfileSupported(const VideoType& type) {
+   if (!IsDecoderColorSpaceSupported(type.color_space)) {
+     return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS) && BUILDFLAG(USE_PROPRIETARY_CODECS)
++  if (IsKnownHevcProfile(type.profile)) {
++    return true;
++  }
++#endif  // BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS) &&
++        // BUILDFLAG(USE_PROPRIETARY_CODECS)
++
+ #if BUILDFLAG(ENABLE_PLATFORM_HEVC)
+ #if BUILDFLAG(PLATFORM_HAS_OPTIONAL_HEVC_DECODE_SUPPORT)
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -240,6 +254,9 @@ bool IsDecoderHevcProfileSupported(const VideoType& type) {
+     return false;
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
++  if (IsKnownHevcProfile(type.profile)) {
++    return true;
++  }
+   return GetSupplementalDecoderVideoProfileCache()->IsProfileSupported(
+       type.profile);
+ #else
+@@ -317,6 +334,11 @@ bool IsDecoderDolbyVisionProfileSupported(const VideoType& type) {
+ }
+ 
+ bool IsDecoderDolbyAc3Eac3Supported(const AudioType& type) {
++#if BUILDFLAG(ENABLE_FFMPEG) && BUILDFLAG(USE_PROPRIETARY_CODECS)
++  // This build includes AC3/EAC3 in its bundled FFmpeg, so decoding does not
++  // depend on the optional Windows or macOS platform Dolby decoder.
++  return type.codec == AudioCodec::kAC3 || type.codec == AudioCodec::kEAC3;
++#else
+ #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+ #if BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && \
+     (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC))
+@@ -329,6 +351,7 @@ bool IsDecoderDolbyAc3Eac3Supported(const AudioType& type) {
+ #else
+   return false;
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
++#endif  // BUILDFLAG(ENABLE_FFMPEG) && BUILDFLAG(USE_PROPRIETARY_CODECS)
+ }
+ 
+ bool IsDecoderDolbyAc4Supported(const AudioType& type) {
+@@ -490,6 +513,8 @@ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
+     case AudioCodec::kPCM_S24BE:
+     case AudioCodec::kPCM_ALAW:
+     case AudioCodec::kVorbis:
++    case AudioCodec::kTrueHD:
++    case AudioCodec::kMLP:
+       return true;
+     case AudioCodec::kAMR_NB:
+     case AudioCodec::kAMR_WB:
+@@ -579,7 +604,7 @@ bool IsEncoderOptionalVideoType(const media::VideoType& type) {
+ 
+ bool IsDecoderBuiltInVideoCodec(VideoCodec codec) {
+ #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS) && BUILDFLAG(USE_PROPRIETARY_CODECS)
+-  if (codec == VideoCodec::kH264) {
++  if (codec == VideoCodec::kH264 || codec == VideoCodec::kHEVC) {
+     return true;
+   }
+ #endif  // BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS) &&
+diff --git a/media/base/win/mf_helpers.cc b/media/base/win/mf_helpers.cc
+index f3e00c4e6b93f..b8cb7399be204 100644
+--- a/media/base/win/mf_helpers.cc
++++ b/media/base/win/mf_helpers.cc
+@@ -544,8 +544,9 @@ HRESULT GetAC4AudioType(const AudioDecoderConfig& decoder_config,
+     return MF_E_INVALIDMEDIATYPE;
+   }
+   auto* media_type = *media_type_out;
+-  auto stream_info = *reinterpret_cast<const media::mp4::AC4StreamInfo*>(
+-      decoder_config.extra_data().data());
++  media::mp4::AC4StreamInfo stream_info;
++  base::byte_span_from_ref(stream_info)
++      .copy_from(base::span(decoder_config.extra_data()));
+   RETURN_IF_FAILED(
+       media_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, stream_info.channels));
+   RETURN_IF_FAILED(media_type->SetUINT32(MF_MT_SPATIAL_AUDIO_IS_PREVIRTUALIZED,
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index 043513a51bb80..96fe0752e8149 100644
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -69,7 +69,7 @@ VideoColorSpace GetGuessedColorSpace(const VideoColorSpace& color_space) {
+ const char* GetAllowedVideoDecoders() {
+   // This should match the configured lists in //third_party/ffmpeg.
+ #if BUILDFLAG(USE_PROPRIETARY_CODECS) && BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
+-  return "h264";
++  return "h264,hevc";
+ #else
+   return "";
+ #endif
+@@ -163,6 +163,18 @@ AudioCodec CodecIDToAudioCodec(AVCodecID codec_id) {
+     case AV_CODEC_ID_EAC3:
+       return AudioCodec::kEAC3;
+ #endif
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++    case AV_CODEC_ID_AC4:
++      return AudioCodec::kAC4;
++#endif
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++    case AV_CODEC_ID_DTS:
++      return AudioCodec::kDTS;
++#endif
++    case AV_CODEC_ID_TRUEHD:
++      return AudioCodec::kTrueHD;
++    case AV_CODEC_ID_MLP:
++      return AudioCodec::kMLP;
+     case AV_CODEC_ID_MP3:
+       return AudioCodec::kMP3;
+     case AV_CODEC_ID_VORBIS:
+@@ -236,6 +248,24 @@ AVCodecID AudioCodecToCodecID(AudioCodec audio_codec,
+       return AV_CODEC_ID_PCM_MULAW;
+     case AudioCodec::kOpus:
+       return AV_CODEC_ID_OPUS;
++#if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
++    case AudioCodec::kAC3:
++      return AV_CODEC_ID_AC3;
++    case AudioCodec::kEAC3:
++      return AV_CODEC_ID_EAC3;
++#endif
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++    case AudioCodec::kAC4:
++      return AV_CODEC_ID_AC4;
++#endif
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++    case AudioCodec::kDTS:
++      return AV_CODEC_ID_DTS;
++#endif
++    case AudioCodec::kTrueHD:
++      return AV_CODEC_ID_TRUEHD;
++    case AudioCodec::kMLP:
++      return AV_CODEC_ID_MLP;
+ #if BUILDFLAG(ENABLE_PLATFORM_MPEG_H_AUDIO)
+     case AudioCodec::kMpegHAudio:
+       return AV_CODEC_ID_MPEGH_3D_AUDIO;
+@@ -359,7 +389,7 @@ SampleFormat AVSampleFormatToSampleFormat(AVSampleFormat sample_format,
+       return kSampleFormatF32;
+     case AV_SAMPLE_FMT_S16P:
+       return kSampleFormatPlanarS16;
+-    case  AV_SAMPLE_FMT_S32P:
++    case AV_SAMPLE_FMT_S32P:
+       return kSampleFormatPlanarS32;
+     case AV_SAMPLE_FMT_FLTP:
+       return kSampleFormatPlanarF32;
+@@ -383,6 +413,8 @@ static AVSampleFormat SampleFormatToAVSampleFormat(SampleFormat sample_format) {
+       return AV_SAMPLE_FMT_FLT;
+     case kSampleFormatPlanarS16:
+       return AV_SAMPLE_FMT_S16P;
++    case kSampleFormatPlanarS32:
++      return AV_SAMPLE_FMT_S32P;
+     case kSampleFormatPlanarF32:
+       return AV_SAMPLE_FMT_FLTP;
+     default:
+@@ -432,6 +464,19 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+       sample_format = kSampleFormatMpegHAudio;
+       break;
+ #endif
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++    case AudioCodec::kDTS:
++      if (sample_format == kUnknownSampleFormat) {
++        sample_format = kSampleFormatS16;
++      }
++      break;
++#endif
++    case AudioCodec::kTrueHD:
++    case AudioCodec::kMLP:
++      if (sample_format == kUnknownSampleFormat) {
++        sample_format = kSampleFormatS32;
++      }
++      break;
+ 
+     default:
+       break;
+@@ -1078,7 +1123,7 @@ int32_t HashCodecName(const char* codec_name) {
+ 
+ const char* GetAllowedAudioDecoders() {
+ #if BUILDFLAG(USE_PROPRIETARY_CODECS)
+-#define EXTRA_CODECS ",aac"
++#define EXTRA_CODECS ",aac,ac3,eac3,dca,truehd,mlp,ac4"
+ #else
+ #define EXTRA_CODECS
+ #endif
+diff --git a/media/ffmpeg/ffmpeg_decoding_loop.cc b/media/ffmpeg/ffmpeg_decoding_loop.cc
+index f32ffa9db66dc..9a1cabfa2fe09 100644
+--- a/media/ffmpeg/ffmpeg_decoding_loop.cc
++++ b/media/ffmpeg/ffmpeg_decoding_loop.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "media/ffmpeg/ffmpeg_decoding_loop.h"
++
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
+ #include "media/ffmpeg/ffmpeg_common.h"
+@@ -10,7 +11,6 @@
+ namespace media {
+ 
+ FFmpegDecodingLoop::FFmpegDecodingLoop(AVCodecContext* context,
+-
+                                        bool continue_on_decoding_errors)
+     : continue_on_decoding_errors_(continue_on_decoding_errors),
+       context_(context),
+@@ -27,6 +27,7 @@ FFmpegDecodingLoop::DecodeStatus FFmpegDecodingLoop::DecodePacket(
+       const int result = avcodec_send_packet(context_, packet);
+       if (result < 0 && result != AVERROR(EAGAIN) && result != AVERROR_EOF) {
+         DLOG(ERROR) << "Failed to send packet for decoding: " << result;
++        last_averror_code_ = result;
+         return DecodeStatus::kSendPacketFailed;
+       }
+ 
+@@ -52,16 +53,18 @@ FFmpegDecodingLoop::DecodeStatus FFmpegDecodingLoop::DecodePacket(
+     } else if (result < 0) {
+       DLOG(ERROR) << "Failed to decode frame: " << result;
+       last_averror_code_ = result;
+-      if (!continue_on_decoding_errors_)
++      if (!continue_on_decoding_errors_) {
+         return DecodeStatus::kDecodeFrameFailed;
++      }
+       decoder_error = true;
+       continue;
+     }
+ 
+     const bool frame_processing_success = frame_ready_cb.Run(frame_.get());
+     av_frame_unref(frame_.get());
+-    if (!frame_processing_success)
++    if (!frame_processing_success) {
+       return DecodeStatus::kFrameProcessingFailed;
++    }
+   }
+ 
+   return decoder_error ? DecodeStatus::kDecodeFrameFailed : DecodeStatus::kOkay;
+diff --git a/media/filters/audio_decoder_unittest.cc b/media/filters/audio_decoder_unittest.cc
+index cef78caf5a774..367cbc13727a2 100644
+--- a/media/filters/audio_decoder_unittest.cc
++++ b/media/filters/audio_decoder_unittest.cc
+@@ -600,6 +600,16 @@ constexpr TestParams kFFmpegTestParams[] = {
+      0,
+      44100,
+      CHANNEL_LAYOUT_MONO},
++    {AudioCodec::kTrueHD,
++     "sine-truehd.mka",
++     {{
++       {0, 833, nullptr},
++       {833, 833, nullptr},
++       {1666, 833, nullptr},
++     }},
++     0,
++     48000,
++     CHANNEL_LAYOUT_STEREO},
+ #endif
+     {AudioCodec::kFLAC, "sfx-flac.mp4", kSfxFlacExpectations, 0, 44100,
+      CHANNEL_LAYOUT_MONO},
+diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
+index 36f2786ac1c18..b936d5c36e710 100644
+--- a/media/filters/ffmpeg_audio_decoder.cc
++++ b/media/filters/ffmpeg_audio_decoder.cc
+@@ -53,8 +53,9 @@ int GetAudioBufferImpl(struct AVCodecContext* s, AVFrame* frame, int flags) {
+ // Called by FFmpeg's allocation routine to free a buffer. |opaque| is the
+ // AudioBuffer allocated, so unref it.
+ void ReleaseAudioBufferImpl(void* opaque, uint8_t* data) {
+-  if (opaque)
++  if (opaque) {
+     static_cast<AudioBuffer*>(opaque)->Release();
++  }
+ }
+ 
+ // Returns true iff the FFmpegAudioDecoder should be disabled because current
+@@ -72,6 +73,10 @@ bool IsCodecDisabledByFeatures(AudioCodec codec) {
+   return false;
+ #endif
+ }
++
++bool AllowsFFmpegSampleFormatChange(AudioCodec codec) {
++  return codec == AudioCodec::kTrueHD || codec == AudioCodec::kMLP;
++}
+ }  // namespace
+ 
+ FFmpegAudioDecoder::FFmpegAudioDecoder(
+@@ -93,8 +98,9 @@ FFmpegAudioDecoder::FFmpegAudioDecoder(
+ FFmpegAudioDecoder::~FFmpegAudioDecoder() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (state_ != DecoderState::kUninitialized)
++  if (state_ != DecoderState::kUninitialized) {
+     ReleaseFFmpegResources();
++  }
+ }
+ 
+ AudioDecoderType FFmpegAudioDecoder::GetDecoderType() const {
+@@ -211,8 +217,9 @@ void FFmpegAudioDecoder::DecodeBuffer(const DecoderBuffer& buffer,
+     return;
+   }
+ 
+-  if (buffer.end_of_stream())
++  if (buffer.end_of_stream()) {
+     state_ = DecoderState::kDecodeFinished;
++  }
+ 
+   std::move(decode_cb).Run(DecoderStatus::Codes::kOk);
+ }
+@@ -233,18 +240,46 @@ bool FFmpegAudioDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
+     DCHECK_GT(packet->size, 0);
+   }
+ 
+-  bool decoded_frame_this_loop = false;
++  bool decoded_frame_this_buffer = false;
++  const bool decode_success = FFmpegDecodePacket(
++      buffer, buffer.timestamp(), packet, &decoded_frame_this_buffer);
++  av_packet_free(&packet);
++
++  if (!decode_success) {
++    return false;
++  }
++
++  // Even if we didn't decode a frame this loop, we should still send the packet
++  // to the discard helper for caching.
++  if (!decoded_frame_this_buffer && !buffer.end_of_stream()) {
++    const bool result = discard_helper_->ProcessBuffers(
++        AudioDiscardHelper::TimeInfo::FromBuffer(buffer), nullptr);
++    DCHECK(!result);
++  }
++
++  return true;
++}
++
++bool FFmpegAudioDecoder::FFmpegDecodePacket(const DecoderBuffer& buffer,
++                                            base::TimeDelta output_timestamp,
++                                            AVPacket* packet,
++                                            bool* decoded_frame_this_buffer) {
++  bool decoded_frame_this_packet = false;
+   // base::Unretained and std::cref are safe to use with the callback given
+   // to DecodePacket() since that callback is only used the function call.
+   FFmpegDecodingLoop::DecodeStatus decode_status = decoding_loop_->DecodePacket(
+-      packet, base::BindRepeating(&FFmpegAudioDecoder::OnNewFrame,
+-                                  base::Unretained(this), std::cref(buffer),
+-                                  &decoded_frame_this_loop));
+-  av_packet_free(&packet);
++      packet,
++      base::BindRepeating(&FFmpegAudioDecoder::OnNewFrame,
++                          base::Unretained(this), std::cref(buffer),
++                          output_timestamp, &decoded_frame_this_packet));
++  if (decoded_frame_this_packet) {
++    *decoded_frame_this_buffer = true;
++  }
+   switch (decode_status) {
+     case FFmpegDecodingLoop::DecodeStatus::kSendPacketFailed:
+       MEDIA_LOG(ERROR, media_log_)
+           << "Failed to send audio packet for decoding: "
++          << AVErrorToString(decoding_loop_->last_averror_code()) << ", at "
+           << buffer.AsHumanReadableString();
+       return false;
+     case FFmpegDecodingLoop::DecodeStatus::kFrameProcessingFailed:
+@@ -265,21 +300,24 @@ bool FFmpegAudioDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
+       break;
+   }
+ 
+-  // Even if we didn't decode a frame this loop, we should still send the packet
+-  // to the discard helper for caching.
+-  if (!decoded_frame_this_loop && !buffer.end_of_stream()) {
+-    const bool result = discard_helper_->ProcessBuffers(
+-        AudioDiscardHelper::TimeInfo::FromBuffer(buffer), nullptr);
+-    DCHECK(!result);
+-  }
+-
+   return true;
+ }
+ 
+ bool FFmpegAudioDecoder::OnNewFrame(const DecoderBuffer& buffer,
++                                    base::TimeDelta output_timestamp,
+                                     bool* decoded_frame_this_loop,
+                                     AVFrame* frame) {
++  if (output_timestamp == kNoTimestamp) {
++    MEDIA_LOG(ERROR, media_log_) << "Decoded audio frame without timestamp, at "
++                                 << buffer.AsHumanReadableString();
++    return false;
++  }
++
+   const int channels = DetermineChannels(frame);
++  const bool allows_sample_format_change =
++      AllowsFFmpegSampleFormatChange(config_.codec());
++  const int previous_av_sample_format = av_sample_format_;
++  const bool is_sample_format_change = frame->format != av_sample_format_;
+ 
+   // Translate unsupported into discrete layouts for discrete configurations;
+   // ffmpeg does not have a labeled discrete configuration internally.
+@@ -292,12 +330,12 @@ bool FFmpegAudioDecoder::OnNewFrame(const DecoderBuffer& buffer,
+ 
+   const bool is_sample_rate_change =
+       frame->sample_rate != config_.samples_per_second();
+-  const bool is_config_change = is_sample_rate_change ||
+-                                channels != config_.channels() ||
+-                                channel_layout != config_.channel_layout();
++  const bool is_config_change =
++      is_sample_rate_change || channels != config_.channels() ||
++      channel_layout != config_.channel_layout() ||
++      (allows_sample_format_change && is_sample_format_change);
+   if (is_config_change) {
+-    // Sample format is never expected to change.
+-    if (frame->format != av_sample_format_) {
++    if (is_sample_format_change && !allows_sample_format_change) {
+       MEDIA_LOG(ERROR, media_log_)
+           << "Unsupported midstream configuration change!"
+           << " Sample Rate: " << frame->sample_rate << " vs "
+@@ -310,20 +348,35 @@ bool FFmpegAudioDecoder::OnNewFrame(const DecoderBuffer& buffer,
+       return false;
+     }
+ 
++    SampleFormat sample_format = config_.sample_format();
++    if (is_sample_format_change) {
++      sample_format = AVSampleFormatToSampleFormat(
++          static_cast<AVSampleFormat>(frame->format), codec_context_->codec_id);
++      if (sample_format == kUnknownSampleFormat) {
++        MEDIA_LOG(ERROR, media_log_)
++            << "Unsupported audio sample format change: " << frame->format
++            << ", at " << buffer.AsHumanReadableString();
++        return false;
++      }
++      av_sample_format_ = frame->format;
++    }
++
+     MEDIA_LOG(DEBUG, media_log_)
+         << " Detected midstream configuration change"
+-        << " PTS:" << buffer.timestamp().InMicroseconds()
++        << " PTS:" << output_timestamp.InMicroseconds()
+         << " Sample Rate: " << frame->sample_rate << " vs "
+         << config_.samples_per_second() << ", ChannelLayout: " << channel_layout
+         << " vs " << config_.channel_layout() << ", Channels: " << channels
+-        << " vs " << config_.channels();
+-    config_.Initialize(config_.codec(), config_.sample_format(),
++        << " vs " << config_.channels() << ", Sample Format: " << frame->format
++        << " vs " << previous_av_sample_format;
++    config_.Initialize(config_.codec(), sample_format,
+                        {channel_layout, channels}, frame->sample_rate,
+                        config_.extra_data(), config_.encryption_scheme(),
+                        config_.seek_preroll(), config_.codec_delay());
+ 
+-    if (is_sample_rate_change)
++    if (is_sample_rate_change) {
+       ResetTimestampState(config_);
++    }
+   }
+ 
+   // Get the AudioBuffer that the data was decoded into. Adjust the number
+@@ -334,12 +387,15 @@ bool FFmpegAudioDecoder::OnNewFrame(const DecoderBuffer& buffer,
+   DCHECK_EQ(config_.channels(), output->channel_count());
+   const int unread_frames = output->frame_count() - frame->nb_samples;
+   DCHECK_GE(unread_frames, 0);
+-  if (unread_frames > 0)
++  if (unread_frames > 0) {
+     output->TrimEnd(unread_frames);
++  }
+ 
+   *decoded_frame_this_loop = true;
+-  if (discard_helper_->ProcessBuffers(
+-          AudioDiscardHelper::TimeInfo::FromBuffer(buffer), output.get())) {
++  AudioDiscardHelper::TimeInfo time_info =
++      AudioDiscardHelper::TimeInfo::FromBuffer(buffer);
++  time_info.timestamp = output_timestamp;
++  if (discard_helper_->ProcessBuffers(time_info, output.get())) {
+     if (is_config_change &&
+         output->sample_rate() != config_.samples_per_second()) {
+       // At the boundary of the config change, FFmpeg's AAC decoder gives the
+@@ -373,8 +429,9 @@ bool FFmpegAudioDecoder::ConfigureDecoder(const AudioDecoderConfig& config) {
+   codec_context_->opaque = this;
+   codec_context_->get_buffer2 = GetAudioBufferImpl;
+ 
+-  if (!config.should_discard_decoder_delay())
++  if (!config.should_discard_decoder_delay()) {
+     codec_context_->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
++  }
+ 
+   AVDictionary* codec_options = nullptr;
+   if (config.codec() == AudioCodec::kOpus) {
+@@ -449,8 +506,9 @@ int FFmpegAudioDecoder::GetAudioBuffer(struct AVCodecContext* s,
+   }
+ 
+   int bytes_per_channel = SampleFormatToBytesPerChannel(sample_format);
+-  if (frame->nb_samples <= 0)
++  if (frame->nb_samples <= 0) {
+     return AVERROR(EINVAL);
++  }
+ 
+   if (s->ch_layout.nb_channels != channels) {
+     DLOG(ERROR) << "AVCodecContext and AVFrame disagree on channel count.";
+@@ -477,8 +535,9 @@ int FFmpegAudioDecoder::GetAudioBuffer(struct AVCodecContext* s,
+       &frame->linesize[0], channels, frame->nb_samples, format,
+       0 /* align, use ffmpeg default */);
+   // Check for errors from av_samples_get_buffer_size().
+-  if (buffer_size_in_bytes < 0)
++  if (buffer_size_in_bytes < 0) {
+     return buffer_size_in_bytes;
++  }
+   int frames_required = buffer_size_in_bytes / bytes_per_channel / channels;
+   DCHECK_GE(frames_required, frame->nb_samples);
+ 
+@@ -502,19 +561,22 @@ int FFmpegAudioDecoder::GetAudioBuffer(struct AVCodecContext* s,
+   int number_of_planes = buffer->channel_data().size();
+   if (number_of_planes <= AV_NUM_DATA_POINTERS) {
+     DCHECK_EQ(frame->extended_data, frame->data);
+-    for (int i = 0; i < number_of_planes; ++i)
++    for (int i = 0; i < number_of_planes; ++i) {
+       UNSAFE_TODO(frame->data[i]) = buffer->channel_data()[i];
++    }
+   } else {
+     // There are more channels than can fit into data[], so allocate
+     // extended_data[] and fill appropriately.
+     frame->extended_data = static_cast<uint8_t**>(
+         av_malloc(number_of_planes * sizeof(*frame->extended_data)));
+     int i = 0;
+-    for (; i < AV_NUM_DATA_POINTERS; ++i)
++    for (; i < AV_NUM_DATA_POINTERS; ++i) {
+       UNSAFE_TODO(frame->extended_data[i]) = UNSAFE_TODO(frame->data[i]) =
+           buffer->channel_data()[i];
+-    for (; i < number_of_planes; ++i)
++    }
++    for (; i < number_of_planes; ++i) {
+       UNSAFE_TODO(frame->extended_data[i]) = buffer->channel_data()[i];
++    }
+   }
+ 
+   // Now create an AVBufferRef for the data just allocated. It will own the
+diff --git a/media/filters/ffmpeg_audio_decoder.h b/media/filters/ffmpeg_audio_decoder.h
+index 007517cd81916..7227353a5646d 100644
+--- a/media/filters/ffmpeg_audio_decoder.h
++++ b/media/filters/ffmpeg_audio_decoder.h
+@@ -21,6 +21,7 @@
+ 
+ struct AVCodecContext;
+ struct AVFrame;
++struct AVPacket;
+ 
+ namespace base {
+ class SequencedTaskRunner;
+@@ -90,7 +91,12 @@ class MEDIA_EXPORT FFmpegAudioDecoder : public AudioDecoder {
+   // Handles decoding an unencrypted encoded buffer.
+   void DecodeBuffer(const DecoderBuffer& buffer, DecodeCB decode_cb);
+   bool FFmpegDecode(const DecoderBuffer& buffer);
++  bool FFmpegDecodePacket(const DecoderBuffer& buffer,
++                          base::TimeDelta output_timestamp,
++                          AVPacket* packet,
++                          bool* decoded_frame_this_buffer);
+   bool OnNewFrame(const DecoderBuffer& buffer,
++                  base::TimeDelta output_timestamp,
+                   bool* decoded_frame_this_loop,
+                   AVFrame* frame);
+ 
+diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
+index 014924d33a6ea..05b958bcab00e 100644
+--- a/media/filters/ffmpeg_video_decoder.cc
++++ b/media/filters/ffmpeg_video_decoder.cc
+@@ -73,7 +73,6 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+     case VideoCodec::kUnknown:
+     case VideoCodec::kVC1:
+     case VideoCodec::kMPEG2:
+-    case VideoCodec::kHEVC:
+     case VideoCodec::kVP9:
+     case VideoCodec::kAV1:
+     case VideoCodec::kDolbyVision:
+@@ -84,6 +83,7 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+       NOTREACHED();
+ 
+     case VideoCodec::kH264:
++    case VideoCodec::kHEVC:
+       // Normalize to three threads for 1080p content, then scale linearly
+       // with number of pixels.
+       // Examples:
+@@ -117,8 +117,14 @@ static void ReleaseVideoBufferImpl(void* opaque, uint8_t* data) {
+ 
+ // static
+ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
+-  // We only build support for H.264.
+-  return codec == VideoCodec::kH264 && IsDecoderBuiltInVideoCodec(codec);
++  switch (codec) {
++    case VideoCodec::kH264:
++    case VideoCodec::kHEVC:
++      return IsDecoderBuiltInVideoCodec(codec) &&
++             avcodec_find_decoder(VideoCodecToCodecID(codec));
++    default:
++      return false;
++  }
+ }
+ 
+ FFmpegVideoDecoder::FFmpegVideoDecoder(MediaLog* media_log)
+diff --git a/media/media_options.gni b/media/media_options.gni
+index 1ca64db48efa6..40fe4a854cf13 100644
+--- a/media/media_options.gni
++++ b/media/media_options.gni
+@@ -77,19 +77,17 @@ declare_args() {
+ 
+   # Enables AC3/EAC3 audio handling in chromium. This includes demuxing,
+   # on-device decoding and bitstream passthrough on Android.
+-  enable_platform_ac3_eac3_audio =
+-      proprietary_codecs &&
+-      (is_cast_media_device || (is_ios && target_platform == "tvos"))
++  enable_platform_ac3_eac3_audio = proprietary_codecs
+ 
+   # Enables AC4 audio handling in chromium. This includes demuxing,
+   # on-device decoding as supported by device.
+-  enable_platform_ac4_audio = false
++  enable_platform_ac4_audio = proprietary_codecs
+ 
+   enable_platform_mpeg_h_audio = proprietary_codecs && is_cast_media_device
+ 
+   # Enables DTS/DTSX audio handling in chromium. This includes demuxing,
+   # on-device decoding and bitstream passthrough on Android and Windows.
+-  enable_platform_dts_audio = false
++  enable_platform_dts_audio = proprietary_codecs
+ 
+   # Enables IAMF audio handling in chromium. This includes demuxing and
+   # on-device decoding.
+@@ -101,8 +99,7 @@ declare_args() {
+   #
+   # TODO(crbug.com/1336055): Revisit the default value for this setting as it
+   # applies to video-capable devices.
+-  enable_platform_dolby_vision =
+-      proprietary_codecs && (is_cast_media_device || is_win)
++  enable_platform_dolby_vision = proprietary_codecs
+ 
+   # Enable platform support of encrypted Dolby Vision. The actual support
+   # depends on platform capability and is controlled by the run time feature
+@@ -148,9 +145,7 @@ declare_args() {
+   # platform.
+   # TODO(crbug.com/1336055): Revisit the default value for this setting as it
+   # applies to video-capable devices.
+-  enable_platform_hevc =
+-      proprietary_codecs &&
+-      (enable_hevc_parser_and_hw_decoder || is_cast_media_device)
++  enable_platform_hevc = proprietary_codecs
+ 
+   enable_mse_mpeg2ts_stream_parser =
+       proprietary_codecs &&
+@@ -158,7 +153,7 @@ declare_args() {
+ 
+   # Only Android and Windows actually have bitstream output implementations.
+   enable_passthrough_audio_codecs =
+-      (enable_platform_ac3_eac3_audio && is_android) ||
++      (enable_platform_ac3_eac3_audio && (is_android || is_win)) ||
+       (enable_platform_dts_audio && (is_android || is_win))
+ }
+ 
+diff --git a/media/test/data/README.md b/media/test/data/README.md
+index 90e087c21fc0d..db23ab1e4532c 100644
+--- a/media/test/data/README.md
++++ b/media/test/data/README.md
+@@ -136,6 +136,12 @@ Fragmented audio-only 44.1kHz FLAC in MP4 file, created using:
+ ffmpeg -i sfx.flac -map 0:0 -acodec copy -strict -2 -movflags frag_keyframe+empty_moov+default_base_moof sfx-flac_frag.mp4
+ ```
+ 
++#### sine-truehd.mka
++Synthetic audio-only 48kHz stereo TrueHD in Matroska file, created using:
++```
++ffmpeg -f lavfi -i "sine=frequency=1000:duration=0.2:sample_rate=48000" -ac 2 -c:a truehd -strict -2 sine-truehd.mka
++```
++
+ ### VVC
+ 
+ #### bear_180p.vvc
+diff --git a/media/test/data/sine-truehd.mka b/media/test/data/sine-truehd.mka
+new file mode 100644
+index 0000000000000000000000000000000000000000..168a570f318e24b6ee49db7e60ec75e31bb3e890
+GIT binary patch
+literal 9212
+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
+A;s5{u
+
+literal 0
+HcmV?d00001
+
+diff --git a/media/test/media_bundle_data.filelist b/media/test/media_bundle_data.filelist
+index a7199a8c30c97..bd898ff3c7d83 100644
+--- a/media/test/media_bundle_data.filelist
++++ b/media/test/media_bundle_data.filelist
+@@ -475,6 +475,7 @@ data/sfx_s16le.wav
+ data/sfx_s24le.wav
+ data/sfx_s32le.wav
+ data/sfx_u8.wav
++data/sine-truehd.mka
+ data/solid_green_2015x2015.webp
+ data/speech_16b_stereo_48kHz.raw
+ data/speex_audio_vorbis_video.ogv
+diff --git a/tools/metrics/histograms/enums.xml b/tools/metrics/histograms/enums.xml
+index 94b0e544aa56d..da1cb6a238187 100644
+--- a/tools/metrics/histograms/enums.xml
++++ b/tools/metrics/histograms/enums.xml
+@@ -598,6 +598,8 @@ uploading your change for review.  These are checked by presubmit scripts.
+   <int value="20" label="kCodecDTSE"/>
+   <int value="21" label="kCodecAC4"/>
+   <int value="22" label="kCodecIAMF"/>
++  <int value="23" label="kCodecTrueHD"/>
++  <int value="24" label="kCodecMLP"/>
+ </enum>
+ 
+ <enum name="AudioCodecProfile">
